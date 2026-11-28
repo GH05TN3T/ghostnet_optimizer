@@ -2,9 +2,41 @@ import { useCallback, useEffect, useState } from "react";
 import { PageHero } from "../components/Hero";
 import { IconAlert, IconCheck, IconChip, IconDownload, IconExternal, IconRefresh, IconSettings } from "../components/Icons";
 import { Badge, Button, Card, Empty } from "../components/ui";
-import { api, errMsg, type DriversStatus } from "../lib/api";
-import { driversStore, useDrivers, vendorLink } from "../lib/drivers";
+import { api, errMsg, type DriverDevice, type DriversStatus } from "../lib/api";
+import { driversStore, resolveComponent, useDrivers, vendorLink } from "../lib/drivers";
 import { useToast } from "../lib/store";
+
+function DeviceRow({ d, toast }: { d: DriverDevice; toast: (m: string, k?: "ok" | "error") => void }) {
+  const c = resolveComponent(d.instance_id);
+  const open = (url: string | null) => url && api.openUrl(url).catch((e) => toast(errMsg(e), "error"));
+  return (
+    <li>
+      <div className="drv-dev">
+        <div className="drv-dev__info">
+          <strong>{d.name || "Dispositivo desconocido"}</strong>
+          <span className="muted small">
+            {c.maker ? `${c.maker} · ` : ""}
+            {d.class || "Sin categoría"}
+            {c.hwid ? ` · ${c.ven}:${c.dev}` : ""}
+          </span>
+        </div>
+        <Badge kind="warn">{d.problem === 28 ? "Falta driver" : d.status || "Problema"}</Badge>
+      </div>
+      <div className="drv-dev__actions">
+        {c.makerUrl && (
+          <Button variant="ghost" small onClick={() => open(c.makerUrl)}>
+            <IconExternal size={14} /> Driver de {c.maker}
+          </Button>
+        )}
+        {c.catalogUrl && (
+          <Button variant="ghost" small onClick={() => open(c.catalogUrl)}>
+            <IconDownload size={14} /> Catálogo de Windows
+          </Button>
+        )}
+      </div>
+    </li>
+  );
+}
 
 export default function Drivers() {
   const toast = useToast();
@@ -170,18 +202,15 @@ export default function Drivers() {
         ) : (
           <ul className="drv-devices">
             {st.missing.map((d) => (
-              <li key={d.instance_id}>
-                <div>
-                  <strong>{d.name || "Dispositivo desconocido"}</strong>
-                  <span className="muted small">
-                    {d.class || "Sin categoría"}
-                    {d.problem === 28 ? " · sin controlador" : d.status ? ` · ${d.status}` : ""}
-                  </span>
-                </div>
-                <Badge kind="warn">{d.problem === 28 ? "Falta driver" : d.status || "Problema"}</Badge>
-              </li>
+              <DeviceRow key={d.instance_id} d={d} toast={toast} />
             ))}
           </ul>
+        )}
+        {!!st?.missing.length && (
+          <p className="muted small drv-note">
+            «Driver del fabricante» te lleva a la web oficial del componente (Intel, Realtek, NVIDIA…). «Catálogo de Windows» busca el driver
+            original firmado por su ID de hardware, y funciona con cualquier PC, de marca o armada.
+          </p>
         )}
       </Card>
 

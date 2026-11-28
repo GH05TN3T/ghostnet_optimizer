@@ -4052,14 +4052,26 @@ select option {
   gap: 8px;
   li {
     display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 12px;
+    flex-direction: column;
+    gap: 8px;
     padding: 10px 12px;
     border-radius: 10px;
     border: 1px solid $line;
     background: rgba(255, 255, 255, 0.02);
-    div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
     strong { font-size: 13.5px; }
   }
 }
+.drv-dev {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  &__info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  &__actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+}
+.drv-dev__actions:empty { display: none; }
+.drv-note { margin-top: 12px; }
