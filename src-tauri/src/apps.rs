@@ -134,6 +134,32 @@ fn find(id: &str) -> Result<&'static App, String> {
 struct Installed {
     winget: bool,
     ids: Vec<String>,
+    /// Nombres de TODOS los programas instalados según Windows (Programas y características).
+    #[serde(default)]
+    arp: Vec<String>,
+}
+
+/// Para apps cuyo nombre en "Programas y características" no coincide con el nombre que
+/// mostramos, buscamos este texto en su lugar (en minúsculas). El resto se detecta por su
+/// propio nombre.
+fn probe(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "Microsoft.VCRedist.2015+.x64" => "visual c++ 2015-2022 redistributable (x64)",
+        "Microsoft.VCRedist.2015+.x86" => "visual c++ 2015-2022 redistributable (x86)",
+        "Microsoft.DotNet.DesktopRuntime.8" => "windows desktop runtime - 8",
+        "Microsoft.EdgeWebView2Runtime" => "webview2 runtime",
+        "Oracle.JavaRuntimeEnvironment" => "java 8",
+        "EclipseAdoptium.Temurin.21.JRE" => "temurin jre",
+        "Adobe.Acrobat.Reader.64-bit" => "adobe acrobat",
+        "OpenJS.NodeJS.LTS" => "node.js",
+        "Python.Python.3.13" => "python 3.13",
+        "VideoLAN.VLC" => "vlc media player",
+        "Microsoft.PowerShell" => "powershell 7",
+        "Git.Git" => "git version",
+        "Microsoft.VisualStudioCode" => "visual studio code",
+        "CodecGuide.K-LiteCodecPack.Standard" => "k-lite codec pack",
+        _ => return None,
+    })
 }
 
 #[derive(Serialize)]
@@ -143,32 +169,68 @@ pub struct AppList {
 }
 
 pub fn list() -> Result<AppList, String> {
-    // `winget export` da los IDs instalados en JSON (no depende del idioma de Windows).
+    // Dos fuentes para no fallar ninguna:
+    //  1) `winget export` → IDs exactos de winget (pero omite lo que no mapea a una fuente).
+    //  2) El registro de "Programas y características" (ARP) → TODO lo instalado, venga de
+    //     winget o de su propio instalador. Se leen las tres ramas (64 bits, 32 bits y usuario).
     let inst: Installed = ps::run_json(
         r#"
-$wg = Get-Command winget.exe -ErrorAction SilentlyContinue
-if (-not $wg) { ConvertTo-Json -InputObject @{ winget = $false; ids = @() } -Compress; return }
-$tmp = Join-Path $env:TEMP ("ghostnet_winget_" + [guid]::NewGuid().ToString() + ".json")
 $ErrorActionPreference = 'Continue'
-& winget.exe export -o $tmp --accept-source-agreements --disable-interactivity 2>&1 | Out-Null
+
+# --- 1) winget (si está) ---
 $ids = @()
-if (Test-Path $tmp) {
-  $j = Get-Content -Raw -LiteralPath $tmp | ConvertFrom-Json
-  foreach ($s in $j.Sources) { foreach ($p in $s.Packages) { $ids += [string]$p.PackageIdentifier } }
-  Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+$hasWinget = $false
+$wg = Get-Command winget.exe -ErrorAction SilentlyContinue
+if ($wg) {
+  $hasWinget = $true
+  $tmp = Join-Path $env:TEMP ("ghostnet_winget_" + [guid]::NewGuid().ToString() + ".json")
+  & winget.exe export -o $tmp --accept-source-agreements --disable-interactivity 2>&1 | Out-Null
+  if (Test-Path $tmp) {
+    try {
+      $j = Get-Content -Raw -LiteralPath $tmp | ConvertFrom-Json
+      foreach ($s in $j.Sources) { foreach ($p in $s.Packages) { $ids += [string]$p.PackageIdentifier } }
+    } catch {}
+    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+  }
 }
-ConvertTo-Json -InputObject @{ winget = $true; ids = @($ids) } -Compress
+
+# --- 2) Programas instalados (ARP), las tres ramas ---
+$paths = @(
+  'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+  'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+  'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+)
+$arp = New-Object System.Collections.Generic.List[string]
+foreach ($p in $paths) {
+  Get-ItemProperty -Path $p -ErrorAction SilentlyContinue |
+    Where-Object { $_.DisplayName -and ($_.SystemComponent -ne 1) } |
+    ForEach-Object { $arp.Add([string]$_.DisplayName) }
+}
+# Apps de la Microsoft Store (Spotify, WhatsApp, etc.) por si están como MSIX.
+try {
+  Get-AppxPackage -ErrorAction SilentlyContinue | ForEach-Object { $arp.Add([string]$_.Name) }
+} catch {}
+
+$arp = @($arp | Where-Object { $_ } | Sort-Object -Unique)
+ConvertTo-Json -InputObject @{ winget = $hasWinget; ids = @($ids); arp = $arp } -Compress -Depth 3
 "#,
     )?;
-    let lower: Vec<String> = inst.ids.iter().map(|s| s.to_lowercase()).collect();
+
+    let ids_lower: Vec<String> = inst.ids.iter().map(|s| s.to_lowercase()).collect();
+    let arp_lower: Vec<String> = inst.arp.iter().map(|s| s.to_lowercase()).collect();
+
     Ok(AppList {
         winget: inst.winget,
         apps: CATALOG
             .iter()
             .map(|a| {
-                let mut a = a.clone();
-                a.installed = lower.contains(&a.id.to_lowercase());
-                a
+                let mut app = a.clone();
+                let by_id = ids_lower.contains(&a.id.to_lowercase());
+                // Texto a buscar en los nombres del registro: el "probe" o, si no hay, el nombre.
+                let needle = probe(a.id).unwrap_or(a.name).to_lowercase();
+                let by_arp = needle.len() >= 3 && arp_lower.iter().any(|n| n.contains(&needle));
+                app.installed = by_id || by_arp;
+                app
             })
             .collect(),
     })
